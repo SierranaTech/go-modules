@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -625,7 +626,7 @@ func TestOnSignInReceivesTheIdentityWithoutADatabase(t *testing.T) {
 	if resp.StatusCode != http.StatusTeapot {
 		t.Fatalf("login landed on %d, want the OnSignIn response", resp.StatusCode)
 	}
-	if got == nil || got.Subject != "user-1" || got.Username != "alice" || !got.EmailVerified ||
+	if got == nil || got.Subject != "user-1" || got.Username != "alice" || !got.EmailVerified || !got.GroupsPresent ||
 		strings.Join(got.Groups, ",") != "app-users,other" {
 		t.Fatalf("identity = %+v", got)
 	}
@@ -717,5 +718,140 @@ func TestNewValidatesConfig(t *testing.T) {
 	_, err := oidcauth.New(db, missing)
 	if err == nil || !strings.Contains(err.Error(), "ClientSecret") || !strings.Contains(err.Error(), "BaseURL") {
 		t.Fatalf("missing fields: err = %v", err)
+	}
+}
+
+func TestAfterSignIn(t *testing.T) {
+	for name, tc := range map[string]struct {
+		hook         func(context.Context, *oidcauth.User) error
+		wantStatus   int
+		wantSessions int
+	}{
+		"nil hook keeps the default flow": {nil, http.StatusOK, 1},
+		"nil error creates the session": {
+			func(context.Context, *oidcauth.User) error { return nil }, http.StatusOK, 1,
+		},
+		"refusal answers 403 with no session": {
+			func(context.Context, *oidcauth.User) error {
+				return fmt.Errorf("not a member: %w", oidcauth.ErrSignInRefused)
+			}, http.StatusForbidden, 0,
+		},
+		"other error answers 500 with no session": {
+			func(context.Context, *oidcauth.User) error { return errors.New("db down") },
+			http.StatusInternalServerError, 0,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStack(t, defaultUser(), func(c *oidcauth.Config) { c.AfterSignIn = tc.hook })
+			resp, body := s.login(t)
+			if resp.StatusCode != tc.wantStatus {
+				t.Fatalf("login = %d %q, want %d", resp.StatusCode, body, tc.wantStatus)
+			}
+			if n := s.sessionCount(t); n != tc.wantSessions {
+				t.Fatalf("sessions = %d, want %d", n, tc.wantSessions)
+			}
+			if tc.wantSessions == 0 {
+				if resp, _ := s.get(t, "/protected"); resp.StatusCode != http.StatusUnauthorized {
+					t.Fatalf("/protected = %d, want 401", resp.StatusCode)
+				}
+			}
+		})
+	}
+}
+
+// The hook gets the upserted User and, through the ctx, whether the groups
+// claim was sent at all: the stored User.Groups is [] either way.
+func TestAfterSignInSeesWhetherTheGroupsClaimWasSent(t *testing.T) {
+	for name, tc := range map[string]struct {
+		groups      any
+		omit        bool
+		wantPresent bool
+	}{
+		"groups sent":       {groups: []string{"app-users"}, wantPresent: true},
+		"empty groups list": {groups: []string{}, wantPresent: true},
+		"null groups":       {groups: nil, wantPresent: false},
+		"no groups claim":   {omit: true, wantPresent: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			user := defaultUser()
+			if tc.omit {
+				delete(user, "groups")
+			} else {
+				user["groups"] = tc.groups
+			}
+			var gotUser *oidcauth.User
+			var gotID *oidcauth.Identity
+			s := newStack(t, user, func(c *oidcauth.Config) {
+				c.AfterSignIn = func(ctx context.Context, u *oidcauth.User) error {
+					gotUser = u
+					gotID, _ = oidcauth.IdentityFromContext(ctx)
+					return nil
+				}
+			})
+			if resp, body := s.login(t); resp.StatusCode != http.StatusOK {
+				t.Fatalf("login = %d %q", resp.StatusCode, body)
+			}
+			if gotUser == nil || gotUser.ID == 0 || gotUser.Subject != "user-1" {
+				t.Fatalf("hook user = %+v, want the upserted row", gotUser)
+			}
+			if gotID == nil || gotID.Subject != "user-1" || gotID.GroupsPresent != tc.wantPresent {
+				t.Fatalf("hook identity = %+v, want GroupsPresent %v", gotID, tc.wantPresent)
+			}
+		})
+	}
+	if _, ok := oidcauth.IdentityFromContext(context.Background()); ok {
+		t.Fatal("IdentityFromContext found an identity on a bare context")
+	}
+}
+
+func TestRequireGroup(t *testing.T) {
+	errCheck := errors.New("snapshot unavailable")
+	for name, tc := range map[string]struct {
+		group  string
+		check  func(context.Context, *oidcauth.User) (bool, error)
+		signIn bool
+		want   int
+	}{
+		"in the group with no check passes": {"app-users", nil, true, http.StatusOK},
+		"in the group and check true passes": {
+			"app-users", func(_ context.Context, u *oidcauth.User) (bool, error) { return u.Subject == "user-1", nil },
+			true, http.StatusOK,
+		},
+		"missing group is forbidden":    {"admins", nil, true, http.StatusForbidden},
+		"empty group name is forbidden": {"", nil, true, http.StatusForbidden},
+		"check false is forbidden": {
+			"app-users", func(context.Context, *oidcauth.User) (bool, error) { return false, nil }, true, http.StatusForbidden,
+		},
+		"check error is forbidden": {
+			"app-users", func(context.Context, *oidcauth.User) (bool, error) { return true, errCheck }, true, http.StatusForbidden,
+		},
+		"no session is unauthenticated": {"app-users", nil, false, http.StatusUnauthorized},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStack(t, defaultUser(), nil)
+			if tc.signIn {
+				s.login(t)
+			}
+			reached := false
+			h := s.auth.RequireGroup(tc.group, tc.check)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if u, ok := oidcauth.UserFromContext(r.Context()); !ok || u.Subject != "user-1" {
+					t.Errorf("handler user = %+v, %v", u, ok)
+				}
+				reached = true
+			}))
+			req := httptest.NewRequest(http.MethodGet, s.srv.URL+"/admin", nil)
+			srvURL, _ := url.Parse(s.srv.URL)
+			for _, c := range s.client.Jar.Cookies(srvURL) {
+				req.AddCookie(c)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d %q, want %d", rec.Code, rec.Body.String(), tc.want)
+			}
+			if reached != (tc.want == http.StatusOK) {
+				t.Fatalf("handler reached = %v with status %d", reached, rec.Code)
+			}
+		})
 	}
 }
