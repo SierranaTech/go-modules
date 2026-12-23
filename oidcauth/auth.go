@@ -34,6 +34,12 @@
 //		},
 //	})
 //
+// Config.AfterSignIn runs app logic, such as syncing memberships from the
+// user's groups, between the user upsert and the session. RequireGroup gates
+// routes on a group plus a live check on every request. Decide and
+// DiffMemberships are pure helpers for apps that link identities to their own
+// accounts and sync memberships from groups.
+//
 // The package is a confidential client using the authorization code flow with
 // PKCE and a nonce. It reads the user's claims from the userinfo endpoint and
 // trusts TLS to the issuer rather than verifying the ID token's signature; see
@@ -117,6 +123,15 @@ type Config struct {
 	// require EmailVerified, or anyone who can set an unverified address at
 	// the issuer can take over that account. Match on Subject first.
 	OnSignIn func(w http.ResponseWriter, r *http.Request, id *Identity)
+	// AfterSignIn, when set, runs in CallbackHandler after the user row is
+	// upserted and before the session is created, e.g. to sync the app's
+	// memberships from the user's groups. A non-nil error means no session:
+	// ErrSignInRefused (or an error wrapping it) answers 403, anything else
+	// is logged and answers 500. The ctx carries the verified Identity for
+	// IdentityFromContext, whose GroupsPresent the hook must check before
+	// treating an empty User.Groups as "no groups". Not called in OnSignIn
+	// mode.
+	AfterSignIn func(ctx context.Context, u *User) error
 	// Now returns the current time. Defaults to time.Now; a test injects a
 	// clock to drive session and ID token expiry.
 	Now func() time.Time
@@ -298,10 +313,23 @@ func (a *Auth) CallbackHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := a.sessions.upsertUser(r.Context(), info.identity())
+	id := info.identity()
+	user, err := a.sessions.upsertUser(r.Context(), id)
 	if err != nil {
 		a.internalError(w, "callback", err)
 		return
+	}
+	if a.cfg.AfterSignIn != nil {
+		err := a.cfg.AfterSignIn(context.WithValue(r.Context(), identityCtxKey, id), user)
+		if errors.Is(err, ErrSignInRefused) {
+			slog.Info("oidcauth: sign-in refused", "subject", user.Subject, "err", err)
+			http.Error(w, "sign-in refused", http.StatusForbidden)
+			return
+		}
+		if err != nil {
+			a.internalError(w, "after sign-in", err)
+			return
+		}
 	}
 	token, err := randomToken()
 	if err != nil {
@@ -344,7 +372,14 @@ func (a *Auth) MeHandler(w http.ResponseWriter, r *http.Request) {
 
 type ctxKey int
 
-const userCtxKey ctxKey = iota
+const (
+	userCtxKey ctxKey = iota
+	identityCtxKey
+)
+
+// ErrSignInRefused is returned, or wrapped, by a Config.AfterSignIn hook to
+// refuse the sign-in with a 403 rather than a 500.
+var ErrSignInRefused = errors.New("oidcauth: sign-in refused")
 
 // ErrUnauthenticated is returned by Authenticate for a request with no
 // session cookie, or a cookie naming a session that is missing or expired.
@@ -411,6 +446,41 @@ func (a *Auth) unauthenticated(w http.ResponseWriter, r *http.Request) {
 func UserFromContext(ctx context.Context) (*User, bool) {
 	u, ok := ctx.Value(userCtxKey).(*User)
 	return u, ok
+}
+
+// IdentityFromContext returns the verified Identity of the sign-in in
+// progress. It is set only on the ctx passed to Config.AfterSignIn.
+func IdentityFromContext(ctx context.Context) (*Identity, bool) {
+	id, ok := ctx.Value(identityCtxKey).(*Identity)
+	return id, ok
+}
+
+// RequireGroup is RequireAuth plus an authorisation check on every request:
+// the session's groups must contain group, and then check, when non-nil, must
+// return true. check is the caller's live lookup (e.g. a directory snapshot),
+// so a removal takes effect before the session's sign-in-time groups expire.
+// A failed check or a check error answers 403; the error is logged.
+func (a *Auth) RequireGroup(group string, check func(ctx context.Context, u *User) (bool, error)) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return a.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			user, _ := UserFromContext(r.Context())
+			if group == "" || !slices.Contains(user.Groups, group) {
+				writeJSONError(w, http.StatusForbidden, "forbidden")
+				return
+			}
+			if check != nil {
+				ok, err := check(r.Context(), user)
+				if err != nil {
+					slog.Error("oidcauth: group check failed", "stage", "require group", "group", group, "err", err)
+				}
+				if err != nil || !ok {
+					writeJSONError(w, http.StatusForbidden, "forbidden")
+					return
+				}
+			}
+			next.ServeHTTP(w, r)
+		}))
+	}
 }
 
 func (a *Auth) setCookie(w http.ResponseWriter, name, value string, ttl time.Duration) {
