@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -801,6 +802,30 @@ func TestAfterSignInSeesWhetherTheGroupsClaimWasSent(t *testing.T) {
 	}
 	if _, ok := oidcauth.IdentityFromContext(context.Background()); ok {
 		t.Fatal("IdentityFromContext found an identity on a bare context")
+	}
+}
+
+func TestSignInWithoutAGroupsClaimKeepsStoredGroups(t *testing.T) {
+	var got []string
+	s := newStack(t, defaultUser(), func(c *oidcauth.Config) {
+		c.AfterSignIn = func(ctx context.Context, u *oidcauth.User) error {
+			got = u.Groups
+			if id, _ := oidcauth.IdentityFromContext(ctx); !id.GroupsPresent {
+				return oidcauth.ErrSignInRefused
+			}
+			return nil
+		}
+	})
+	s.issuer.set(func(f *fakeIssuer) { f.user["groups"] = []string{"app-users"} })
+	if resp, body := s.login(t); resp.StatusCode != http.StatusOK {
+		t.Fatalf("first login = %d %q", resp.StatusCode, body)
+	}
+	s.issuer.set(func(f *fakeIssuer) { delete(f.user, "groups") })
+	if resp, _ := s.login(t); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("login without groups claim = %d, want 403", resp.StatusCode)
+	}
+	if !slices.Equal(got, []string{"app-users"}) {
+		t.Fatalf("stored groups after refused sign-in = %v, want [app-users]", got)
 	}
 }
 

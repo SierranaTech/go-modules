@@ -80,6 +80,8 @@ func scanUser(row *sql.Row) (*User, error) {
 }
 
 func (s *sessionStore) upsertUser(ctx context.Context, id *Identity) (*User, error) {
+	// A token without a groups claim keeps the stored groups, so a sign-in
+	// that AfterSignIn refuses for it cannot wipe a live session's groups.
 	groups := id.Groups
 	if groups == nil {
 		groups = []string{}
@@ -98,9 +100,9 @@ func (s *sessionStore) upsertUser(ctx context.Context, id *Identity) (*User, err
 			name = EXCLUDED.name,
 			email = EXCLUDED.email,
 			avatar_url = EXCLUDED.avatar_url,
-			groups = EXCLUDED.groups
+			groups = CASE WHEN $7 THEN EXCLUDED.groups ELSE users.groups END
 		RETURNING `+userColumns,
-		id.Subject, id.Username, id.Name, id.Email, id.AvatarURL, string(groupsJSON),
+		id.Subject, id.Username, id.Name, id.Email, id.AvatarURL, string(groupsJSON), id.GroupsPresent,
 	))
 	if err != nil {
 		return nil, fmt.Errorf("oidcauth: upsert user: %w", err)
