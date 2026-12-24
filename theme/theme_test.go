@@ -77,3 +77,17 @@ func TestPalette_DerivedColoursAreValidHex(t *testing.T) {
 		}
 	}
 }
+
+func TestPalettesMatchWhatTheAppsShowed(t *testing.T) {
+	for id, want := range map[string]Palette{
+		"paper": {Background: "#fafafa", Text: "#18181b", Accent: "#18181b", Surface: "#ffffff",
+			Muted: "#7e7e7f", Border: "#dfdfdf", AccentHover: "#18181b", OnAccent: "#ffffff"},
+		"midnight": {Background: "#0f172a", Text: "#e2e8f0", Accent: "#38bdf8", Surface: "#1d2537",
+			Muted: "#838a97", Border: "#283042", AccentHover: "#52c3f7", OnAccent: "#18181b"},
+	} {
+		th, _ := ByID(id)
+		if got := th.Palette(); got != want {
+			t.Errorf("%s palette = %+v, want %+v", id, got, want)
+		}
+	}
+}
