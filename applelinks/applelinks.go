@@ -27,8 +27,9 @@ type component struct {
 }
 
 // Handler lets the app open every link to the site except the browserOnly
-// paths, where * matches anything but /auth/* leaves out /auth itself. appID is the Apple team ID and bundle ID,
-// such as ABCDE12345.uk.co.sierrana.portal. An empty one answers 404.
+// paths. In those, * matches anything, but /auth/* doesn't cover /auth itself.
+// appID is the Apple team ID and bundle ID, such as
+// ABCDE12345.uk.co.sierrana.portal. An empty one answers 404.
 //
 // Pass the sign-in callback as browserOnly. Safari and the app don't share
 // cookies, so a sign-in started in Safari fails if its last step opens the app.
