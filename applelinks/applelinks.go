@@ -27,7 +27,7 @@ type component struct {
 }
 
 // Handler lets the app open every link to the site except the browserOnly
-// paths, where * matches anything. appID is the Apple team ID and bundle ID,
+// paths, where * matches anything but /auth/* leaves out /auth itself. appID is the Apple team ID and bundle ID,
 // such as ABCDE12345.uk.co.sierrana.portal. An empty one answers 404.
 //
 // Pass the sign-in callback as browserOnly. Safari and the app don't share
@@ -41,7 +41,7 @@ func Handler(appID string, browserOnly ...string) http.Handler {
 	for _, path := range browserOnly {
 		components = append(components, component{Path: path, Exclude: true})
 	}
-	components = append(components, component{Path: "*"})
+	components = append(components, component{Path: "/*"})
 	body, err := json.Marshal(file{AppLinks: appLinks{Details: []detail{{AppIDs: []string{appID}, Components: components}}}})
 	if err != nil {
 		panic(err) // only strings and booleans, so unreachable

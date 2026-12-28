@@ -24,12 +24,12 @@ func TestHandler_Body(t *testing.T) {
 		want        string
 	}{
 		"every link": {
-			want: `{"applinks":{"details":[{"appIDs":["ABCDE12345.a.b"],"components":[{"/":"*"}]}]}}`,
+			want: `{"applinks":{"details":[{"appIDs":["ABCDE12345.a.b"],"components":[{"/":"/*"}]}]}}`,
 		},
 		"exclusions come before the catch-all": {
 			browserOnly: []string{"/auth/*", "/login/sso/*"},
 			want: `{"applinks":{"details":[{"appIDs":["ABCDE12345.a.b"],"components":[` +
-				`{"/":"/auth/*","exclude":true},{"/":"/login/sso/*","exclude":true},{"/":"*"}]}]}}`,
+				`{"/":"/auth/*","exclude":true},{"/":"/login/sso/*","exclude":true},{"/":"/*"}]}]}}`,
 		},
 	}
 	for name, tc := range cases {
