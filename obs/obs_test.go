@@ -480,6 +480,58 @@ func TestServerErrorSentryReporting(t *testing.T) {
 	}
 }
 
+func TestCaptureSentryReporting(t *testing.T) {
+	contexts := []struct {
+		name       string
+		ctx        func() (context.Context, context.CancelFunc)
+		wantEvents int
+	}{
+		{"live context is reported", func() (context.Context, context.CancelFunc) {
+			return context.WithCancel(context.Background())
+		}, 1},
+		{"cancelled context is not reported", func() (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			return ctx, cancel
+		}, 0},
+		{"timed-out context is still reported", func() (context.Context, context.CancelFunc) {
+			return context.WithDeadline(context.Background(), time.Unix(0, 0))
+		}, 1},
+	}
+	captures := map[string]func(ctx context.Context){
+		"Capture": func(ctx context.Context) {
+			Capture(ctx, "photo download failed", errors.New("write: broken pipe"), "photo_id", "p1")
+		},
+		"CaptureFingerprint": func(ctx context.Context) {
+			CaptureFingerprint(ctx, "reconcile failed", errors.New("boom"), []string{"reconcile"})
+		},
+	}
+	for fn, capture := range captures {
+		for _, tc := range contexts {
+			t.Run(fn+"/"+tc.name, func(t *testing.T) {
+				mock := &sentry.MockTransport{}
+				client, err := sentry.NewClient(sentry.ClientOptions{
+					Dsn:       "https://key@example.test/1",
+					Transport: mock,
+				})
+				if err != nil {
+					t.Fatalf("NewClient: %v", err)
+				}
+				hub := sentry.NewHub(client, sentry.NewScope())
+				ctx, cancel := tc.ctx()
+				defer cancel()
+
+				capture(sentry.SetHubOnContext(ctx, hub))
+				hub.Flush(0)
+
+				if got := len(mock.Events()); got != tc.wantEvents {
+					t.Errorf("got %d Sentry events, want %d", got, tc.wantEvents)
+				}
+			})
+		}
+	}
+}
+
 func TestStrFormatsNonStringFields(t *testing.T) {
 	// str falls through to jsonString for values that are neither string
 	// nor error; logFields must not panic on them.

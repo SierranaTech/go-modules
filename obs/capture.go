@@ -16,8 +16,16 @@ import (
 // key/value pairs the log line gets), so triaging an event in Sentry
 // doesn't require cross-referencing logs to find out which resource it
 // was about. Use it for mid-request errors that do not return a 500.
+//
+// When ctx is cancelled, err is only logged: the client hung up or the
+// process is shutting down, and the failure is almost always the
+// cancellation itself. A deadline is still reported.
 func Capture(ctx context.Context, msg string, err error, fields ...any) {
 	fields = withRequestID(ctx, fields)
+	if cancelled(ctx) {
+		logFields(msg+" (cancelled)", err, fields...)
+		return
+	}
 	logFields(msg, err, fields...)
 	tags := tagsFromFields(fields...)
 	hub := sentry.GetHubFromContext(ctx)
@@ -38,6 +46,10 @@ func Capture(ctx context.Context, msg string, err error, fields ...any) {
 // never be resolved, since a different cause keeps reopening it.
 func CaptureFingerprint(ctx context.Context, msg string, err error, fingerprint []string, fields ...any) {
 	fields = withRequestID(ctx, fields)
+	if cancelled(ctx) {
+		logFields(msg+" (cancelled)", err, fields...)
+		return
+	}
 	logFields(msg, err, fields...)
 	tags := tagsFromFields(fields...)
 	hub := sentry.GetHubFromContext(ctx)
@@ -120,18 +132,15 @@ func ClearBreadcrumbs(ctx context.Context) {
 }
 
 // ServerError captures err and writes a 500 response with body
-// {"error": msg}. The caller still owns the return.
-//
-// When the client has already disconnected, err is only logged: the
-// failure is almost always the cancelled request context itself, and
-// nobody is left to receive the response.
+// {"error": msg}. The caller still owns the return. As with Capture, a
+// cancelled request is only logged.
 func ServerError(w http.ResponseWriter, r *http.Request, msg string, err error, fields ...any) {
-	if errors.Is(r.Context().Err(), context.Canceled) {
-		logFields(msg+" (client disconnected)", err, withRequestID(r.Context(), fields)...)
-	} else {
-		Capture(r.Context(), msg, err, fields...)
-	}
+	Capture(r.Context(), msg, err, fields...)
 	writeError(w, msg)
+}
+
+func cancelled(ctx context.Context) bool {
+	return errors.Is(ctx.Err(), context.Canceled)
 }
 
 func writeError(w http.ResponseWriter, msg string) {
