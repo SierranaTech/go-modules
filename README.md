@@ -20,6 +20,7 @@ Root module packages:
 |---|---|
 | `github.com/SierranaTech/go-modules/applelinks` | The site association file at `/.well-known/apple-app-site-association` that lets an iPhone app open a site's links, answering 404 when no app is configured |
 | `github.com/SierranaTech/go-modules/assetlinks` | The Digital Asset Links statement at `/.well-known/assetlinks.json` for any number of Android apps, answering 404 when none is configured |
+| `github.com/SierranaTech/go-modules/brand` | The STC icon and the Sierrana Tech wordmark as SVG and PNG, for light and dark backgrounds |
 | `github.com/SierranaTech/go-modules/githubauth` | Deprecated: GitHub OAuth sign-in, removed in `v1.0.0` once every consumer has moved to `oidcauth` |
 | `github.com/SierranaTech/go-modules/oidcauth` | OpenID Connect sign-in (any issuer, Authelia first) and session handling, optionally restricted to members of given groups |
 | `github.com/SierranaTech/go-modules/theme` | The colour theme catalogue shared by the apps, with derived palettes rendered under each app's CSS custom property names |
